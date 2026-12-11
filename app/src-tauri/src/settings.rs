@@ -111,6 +111,12 @@ pub struct Settings {
     /// start refusing requests -- switching is faster than waiting.
     #[serde(default = "default_notes_model")]
     pub notes_model: String,
+    /// Batch transcription model (used for notes, calls, and default dictation).
+    #[serde(default = "default_batch_model")]
+    pub batch_model: String,
+    /// Live streaming transcription model (used when `use_live` is enabled).
+    #[serde(default = "default_live_model")]
+    pub live_model: String,
 }
 
 fn default_true() -> bool {
@@ -159,6 +165,14 @@ fn default_notes_model() -> String {
     "gemini-3.5-flash-lite".to_string()
 }
 
+fn default_batch_model() -> String {
+    crate::gemini::BATCH_MODEL.to_string()
+}
+
+fn default_live_model() -> String {
+    crate::gemini::LIVE_MODEL.to_string()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -177,6 +191,8 @@ impl Default for Settings {
             prebuffer_enabled: false,
             prebuffer_seconds: default_prebuffer_seconds(),
             notes_model: default_notes_model(),
+            batch_model: default_batch_model(),
+            live_model: default_live_model(),
             touch_button: false,
             touch_x: 0.0,
             touch_y: 0.0,
@@ -206,5 +222,25 @@ impl Settings {
     pub fn save(&self, store: &Store) -> anyhow::Result<()> {
         store.set_setting(KEY, &serde_json::to_string(self)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_json_defaults_to_transcribe_1_models() {
+        let legacy = r#"{
+            "hotkey": "RightCtrl",
+            "inputDevice": null,
+            "pasteMode": "ctrlV",
+            "useLive": false,
+            "language": "en-US",
+            "retentionDays": 30
+        }"#;
+        let parsed: Settings = serde_json::from_str(legacy).expect("legacy settings should parse");
+        assert_eq!(parsed.batch_model, "gemini-transcribe-1");
+        assert_eq!(parsed.live_model, "gemini-transcribe-live-1");
     }
 }

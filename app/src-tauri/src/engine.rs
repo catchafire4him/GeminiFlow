@@ -751,9 +751,15 @@ fn process_note(
     // gains nothing from diarisation.
     let diarize = session.kind == "call" && session.settings.speakerphone;
 
+    let batch_model = if session.settings.batch_model.trim().is_empty() {
+        gemini::BATCH_MODEL
+    } else {
+        session.settings.batch_model.trim()
+    };
+
     let transcript = batch.transcribe(
         &session.api_key,
-        gemini::BATCH_MODEL,
+        batch_model,
         &wav,
         &state.store.vocabulary(),
         &session.settings.language,
@@ -972,9 +978,14 @@ fn begin(
     // Streaming is the primary path. Starting it here means transcription
     // overlaps with speech, which is the whole reason dictation feels instant.
     let session = if settings.use_live {
+        let live_model = if settings.live_model.trim().is_empty() {
+            gemini::LIVE_MODEL.to_string()
+        } else {
+            settings.live_model.trim().to_string()
+        };
         Some(live::start(
             api_key.clone(),
-            gemini::LIVE_MODEL.to_string(),
+            live_model,
             vocabulary.clone(),
             settings.language.clone(),
             // Must stay cheap: this runs on the WebSocket loop.
@@ -1212,9 +1223,14 @@ fn process_dictation(
 
         let batch_started = Instant::now();
         let wav = audio::to_wav(&samples)?;
+        let batch_model = if session.settings.batch_model.trim().is_empty() {
+            gemini::BATCH_MODEL
+        } else {
+            session.settings.batch_model.trim()
+        };
         text = batch.transcribe(
             &session.api_key,
-            gemini::BATCH_MODEL,
+            batch_model,
             &wav,
             &session.vocabulary,
             &session.settings.language,

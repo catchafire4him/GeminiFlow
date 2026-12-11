@@ -297,9 +297,15 @@ pub fn recover_recordings(state: State<'_, Arc<AppState>>) -> CmdResult<usize> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let kind = if name.starts_with("call-") { "call" } else { "note" };
 
+        let batch_model = if settings.batch_model.trim().is_empty() {
+            gemini::BATCH_MODEL
+        } else {
+            settings.batch_model.trim()
+        };
+
         let transcript = match batch.transcribe(
             &api_key,
-            gemini::BATCH_MODEL,
+            batch_model,
             &wav,
             &vocabulary,
             &settings.language,

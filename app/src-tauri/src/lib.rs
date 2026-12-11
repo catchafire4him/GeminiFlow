@@ -37,13 +37,28 @@ pub fn run() {
     sound::set_enabled(settings.sounds_enabled);
     sound::set_volume(settings.sound_volume);
 
+    // One-time seed of owner domain terms into existing and fresh installs
+    // without overwriting user edits (or re-adding terms the user later deletes).
+    if store.get_setting("owner_vocab_seeded_v1").is_none() {
+        let seeded = if store.vocabulary().is_empty() {
+            store.set_vocabulary(&gemini::starter_vocabulary())
+        } else {
+            store.merge_vocabulary(gemini::OWNER_VOCABULARY)
+        };
+        if seeded.is_ok() {
+            let _ = store.set_setting("owner_vocab_seeded_v1", "1");
+        }
+    }
+
     // The configuration every later line has to be read against. Without
     // it a log full of batch dictations is ambiguous: it could mean live
     // failed every time, or that live was simply switched off.
     crate::logln!(
-        "[config] live streaming {}, language {}, paste {}, speakerphone {}, \
+        "[config] batch {}, live {} ({}), language {}, paste {}, speakerphone {}, \
          keep dictation audio {}, external control {}, verbose {}",
+        settings.batch_model,
         if settings.use_live { "on" } else { "off" },
+        settings.live_model,
         settings.language,
         settings.paste_mode,
         if settings.speakerphone { "on" } else { "off" },
