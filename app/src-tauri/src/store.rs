@@ -56,6 +56,18 @@ pub struct ActionItem {
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct OpenActionItem {
+    pub id: i64,
+    pub note_id: i64,
+    pub note_title: String,
+    pub note_kind: String,
+    pub note_created_at: String,
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct Note {
     pub id: i64,
     pub title: String,
@@ -685,6 +697,35 @@ impl Store {
         Ok(())
     }
 
+    pub fn list_open_action_items(&self, limit: i64) -> Vec<OpenActionItem> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT a.id, a.note_id, n.title, n.kind, n.created_at, a.text, a.done
+             FROM action_items a
+             JOIN notes n ON n.id = a.note_id
+             WHERE a.done = 0
+             ORDER BY n.created_at DESC, a.position ASC, a.id ASC
+             LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![limit], |row| {
+            Ok(OpenActionItem {
+                id: row.get(0)?,
+                note_id: row.get(1)?,
+                note_title: row.get(2)?,
+                note_kind: row.get(3)?,
+                note_created_at: row.get(4)?,
+                text: row.get(5)?,
+                done: row.get::<_, i32>(6)? != 0,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
     pub fn delete_note(&self, id: i64) -> Result<()> {
         // Logged because notes disappearing with no record of why is a bad
         // place to end up, and we have been there.
@@ -805,5 +846,33 @@ impl Store {
             params![cutoff],
         )?;
         Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_open_action_items_returns_only_unchecked_with_note_context() {
+        let store = Store::open_in_memory().unwrap();
+        let draft = NoteDraft {
+            title: "Sprint Review".into(),
+            action_items: vec!["Ship UI pass".into(), "Already done".into()],
+            ..Default::default()
+        };
+        let note = store
+            .insert_note(&draft, "transcript", None, 5000, false, "note", false, 0)
+            .unwrap();
+        let done_id = note.action_items[1].id;
+        store.set_action_done(done_id, true).unwrap();
+
+        let open = store.list_open_action_items(50);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].note_id, note.id);
+        assert_eq!(open[0].note_title, "Sprint Review");
+        assert_eq!(open[0].note_kind, "note");
+        assert_eq!(open[0].text, "Ship UI pass");
+        assert!(!open[0].done);
     }
 }

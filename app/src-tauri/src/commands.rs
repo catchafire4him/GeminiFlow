@@ -4,7 +4,7 @@ use tauri::{Emitter, State};
 
 use crate::engine::{AppState, Status};
 use crate::settings::Settings;
-use crate::store::{Dictation, Note, NoteSummary};
+use crate::store::{Dictation, Note, NoteSummary, OpenActionItem};
 use crate::{audio, gemini, hotkey, secrets};
 
 /// Tauri commands must return a serializable error; anyhow is not.
@@ -149,6 +149,14 @@ pub fn set_action_done(
     state: State<'_, Arc<AppState>>,
 ) -> CmdResult<()> {
     state.store.set_action_done(id, done).map_err(fail)
+}
+
+#[tauri::command]
+pub fn list_open_action_items(
+    limit: i64,
+    state: State<'_, Arc<AppState>>,
+) -> Vec<OpenActionItem> {
+    state.store.list_open_action_items(limit.clamp(1, 500))
 }
 
 /// Re-runs summarisation on a note whose structuring failed at record time.

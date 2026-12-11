@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
+interface DiagnosticsProps {
+  embedded?: boolean;
+}
+
 /**
  * The application log, in the app.
  *
@@ -8,7 +12,7 @@ import { api } from "../lib/api";
  * by hand. Surfacing it means a problem can be seen and copied without leaving
  * the window or knowing where the file lives.
  */
-export function Diagnostics() {
+export function Diagnostics({ embedded = false }: DiagnosticsProps) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -43,14 +47,15 @@ export function Diagnostics() {
     setTimeout(() => setCopied(false), 2000);
   }
 
-  return (
-    <div className="card">
-      <h1>Diagnostics</h1>
+  const content = (
+    <>
+      {embedded ? <h2>Application log</h2> : <h1>Diagnostics</h1>}
       <p className="hint">
         The most recent activity, newest at the bottom. The log is cleared each
-        time GeminiFlow starts, so this covers the current run only. Turn on
-        <strong> Verbose diagnostics</strong> in Settings before reproducing a
-        problem to capture more detail.
+        time GeminiFlow starts, so this covers the current run only. Turn on{" "}
+        <strong>Verbose diagnostics</strong>{" "}
+        {embedded ? "above" : "in Settings"} before reproducing a problem to
+        capture more detail.
       </p>
 
       <div className="row" style={{ marginBottom: 14, flexWrap: "wrap" }}>
@@ -89,6 +94,12 @@ export function Diagnostics() {
         in it, though — transcripts show up in error messages and, with verbose
         diagnostics on, in streaming frames. Worth a glance before sharing it.
       </p>
-    </div>
+    </>
   );
+
+  if (embedded) {
+    return <div className="diagnostics-embedded">{content}</div>;
+  }
+
+  return <div className="card">{content}</div>;
 }
