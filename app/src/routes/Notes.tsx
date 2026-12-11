@@ -15,6 +15,7 @@ export function Notes() {
   const [selected, setSelected] = useState<Note | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   // Distinguishes "still working on it" from "it gave up", which the
   // needsSummary flag alone cannot express.
@@ -79,6 +80,8 @@ export function Notes() {
 
   async function toggle(itemId: number, done: boolean) {
     if (!selected) return;
+    const previous = selected;
+    setError(null);
     // Optimistic: the checkbox should not lag behind a disk write.
     setSelected({
       ...selected,
@@ -86,21 +89,31 @@ export function Notes() {
         a.id === itemId ? { ...a, done } : a
       ),
     });
-    await api.setActionDone(itemId, done);
-    setList((prev) =>
-      prev.map((n) =>
-        n.id === selected.id
-          ? { ...n, actionDone: n.actionDone + (done ? 1 : -1) }
-          : n
-      )
-    );
+    try {
+      await api.setActionDone(itemId, done);
+      setList((prev) =>
+        prev.map((n) =>
+          n.id === selected.id
+            ? { ...n, actionDone: n.actionDone + (done ? 1 : -1) }
+            : n
+        )
+      );
+    } catch (e) {
+      setSelected(previous);
+      setError(`Could not update action item: ${e}`);
+    }
   }
 
   async function remove(id: number) {
-    await api.deleteNote(id);
-    const rest = list.filter((n) => n.id !== id);
-    setList(rest);
-    setSelected(rest.length ? await api.getNote(rest[0].id) : null);
+    setError(null);
+    try {
+      await api.deleteNote(id);
+      const rest = list.filter((n) => n.id !== id);
+      setList(rest);
+      setSelected(rest.length ? await api.getNote(rest[0].id) : null);
+    } catch (e) {
+      setError(`Could not delete note: ${e}`);
+    }
   }
 
   function flash(message: string) {
@@ -156,6 +169,11 @@ export function Notes() {
 
       {selected ? (
         <div className="card">
+          {error && (
+            <div className="banner" data-tone="warn" role="alert">
+              {error}
+            </div>
+          )}
           {toast && <div className="banner">{toast}</div>}
 
           {selected.needsSummary && summaryState[selected.id] === "summarising" && (
@@ -322,8 +340,12 @@ export function Notes() {
             <button
               className="ghost"
               onClick={async () => {
-                await navigator.clipboard.writeText(noteToMarkdown(selected));
-                flash("Markdown copied.");
+                try {
+                  await navigator.clipboard.writeText(noteToMarkdown(selected));
+                  flash("Markdown copied.");
+                } catch (e) {
+                  setError(`Could not copy Markdown: ${e}`);
+                }
               }}
             >
               Copy Markdown

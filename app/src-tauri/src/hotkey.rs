@@ -43,7 +43,12 @@ pub enum Event {
     /// diagnosed instead of guessed at. Logged by the engine, never in the
     /// hook -- file I/O inside a keyboard hook risks Windows unhooking us.
     NotesKeyMissedModifiers(u32),
+    /// Settings changed; re-evaluate whether the rolling pre-buffer should be
+    /// armed or disarmed right now.
+    SyncPrebuffer,
 }
+
+const VK_ESCAPE: u32 = 0x1B;
 
 const MOD_CTRL: u32 = 1;
 const MOD_SHIFT: u32 = 2;
@@ -64,6 +69,7 @@ pub fn set_call_binding(name: &str) {
     };
     CALL_VK.store(vk, Ordering::SeqCst);
     CALL_MODS.store(mods, Ordering::SeqCst);
+    CALL_HELD.store(false, Ordering::SeqCst);
 }
 
 pub fn set_notes_binding(name: &str) {
@@ -74,6 +80,7 @@ pub fn set_notes_binding(name: &str) {
     };
     NOTES_VK.store(vk, Ordering::SeqCst);
     NOTES_MODS.store(mods, Ordering::SeqCst);
+    NOTES_HELD.store(false, Ordering::SeqCst);
 }
 
 /// Reads live modifier state. Called from inside the hook, so it must stay
@@ -96,8 +103,15 @@ fn modifiers_held() -> u32 {
 /// blocking inside a keyboard hook stalls input system-wide.
 static BOUND_VK: AtomicU32 = AtomicU32::new(0xA3); // Right Ctrl
 static HELD: AtomicBool = AtomicBool::new(false);
+static DICTATION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NOTES_HELD: AtomicBool = AtomicBool::new(false);
 static SENDER: OnceLock<Sender<Event>> = OnceLock::new();
+
+/// Updated by the engine so Escape only cancels (and gets swallowed) while a
+/// dictation session is actually recording/arming.
+pub fn set_dictation_active(active: bool) {
+    DICTATION_ACTIVE.store(active, Ordering::SeqCst);
+}
 
 /// Maps the UI's key names to virtual-key codes.
 pub fn vk_for(name: &str) -> u32 {
@@ -111,6 +125,18 @@ pub fn vk_for(name: &str) -> u32 {
 
 pub fn set_binding(name: &str) {
     BOUND_VK.store(vk_for(name), Ordering::SeqCst);
+    HELD.store(false, Ordering::SeqCst);
+}
+
+/// Asks the pump thread to reinstall the keyboard hook immediately (for
+/// example after hotkey bindings are updated in Settings).
+pub fn request_reinstall() {
+    let tid = PUMP_TID.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_REINSTALL_HOOK, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 /// Every callback invocation, regardless of which key. Distinguishes "Windows
@@ -207,6 +233,18 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if !is_down {
                 CALL_HELD.store(false, Ordering::SeqCst);
             }
+        }
+
+        // Escape cancels an in-progress dictation (whether held on the
+        // keyboard or latched on the touch button) and is swallowed so it does
+        // not close a dialog in the focused app.
+        if !injected
+            && kb.vkCode == VK_ESCAPE
+            && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN)
+            && (HELD.load(Ordering::Relaxed) || DICTATION_ACTIVE.load(Ordering::Relaxed))
+        {
+            emit(Event::Cancel);
+            return LRESULT(1);
         }
 
         if !injected && kb.vkCode == BOUND_VK.load(Ordering::Relaxed) {
@@ -470,6 +508,10 @@ pub fn request_notes_toggle() {
 
 pub fn request_call_toggle() {
     emit(Event::CallToggle);
+}
+
+pub fn request_sync_prebuffer() {
+    emit(Event::SyncPrebuffer);
 }
 
 /// Feeds an event in from the UI.

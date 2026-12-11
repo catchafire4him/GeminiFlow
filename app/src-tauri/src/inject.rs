@@ -203,21 +203,45 @@ fn restore_focus(target: HWND) -> bool {
     }
 }
 
-pub fn paste_into(target: HWND, text: &str, mode: PasteMode) -> Result<()> {
-    // Refuse rather than paste into the wrong place. Dictated text landing in
-    // an unintended app is worse than not landing at all -- it could go into a
-    // message box and be sent. The transcript is still saved to history.
+/// Result of attempting to insert dictated text into the target window.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasteOutcome {
+    /// Text was pasted or typed directly into the target window.
+    Pasted,
+    /// Focus restore or synthetic input failed, so the transcript was left on
+    /// the clipboard for the user to paste manually with Ctrl+V.
+    CopiedFallback(String),
+}
+
+/// Places `text` onto the Windows clipboard with retries.
+pub fn copy_to_clipboard(text: &str) -> Result<()> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
+    set_text_with_retry(&mut clipboard, text)
+}
+
+pub fn paste_into(target: HWND, text: &str, mode: PasteMode) -> Result<PasteOutcome> {
+    // Refuse to paste into the wrong window, but never lose the transcript:
+    // put it on the clipboard so the user can press Ctrl+V wherever they want.
     if !restore_focus(target) {
-        return Err(anyhow!(
-            "could not switch back to {} -- the text is in your history, and \
-             clicking into that window before dictating avoids this",
-            describe_window(target)
-        ));
+        let reason = format!("could not switch back to {}", describe_window(target));
+        copy_to_clipboard(text).map_err(|clip_err| {
+            anyhow!("{reason} (and clipboard failed: {clip_err}) -- the text is in your history")
+        })?;
+        return Ok(PasteOutcome::CopiedFallback(reason));
     }
 
     if mode == PasteMode::TypeUnicode {
         release_stuck_modifiers();
-        return type_unicode(text);
+        match type_unicode(text) {
+            Ok(()) => return Ok(PasteOutcome::Pasted),
+            Err(e) => {
+                copy_to_clipboard(text).map_err(|clip_err| {
+                    anyhow!("{e} (and clipboard failed: {clip_err}) -- the text is in your history")
+                })?;
+                return Ok(PasteOutcome::CopiedFallback(e.to_string()));
+            }
+        }
     }
 
     let mut clipboard =
@@ -226,7 +250,10 @@ pub fn paste_into(target: HWND, text: &str, mode: PasteMode) -> Result<()> {
 
     set_text_with_retry(&mut clipboard, text)?;
     release_stuck_modifiers();
-    send_paste_chord(mode)?;
+    if let Err(e) = send_paste_chord(mode) {
+        // Leave the transcript on the clipboard — do not restore `previous`.
+        return Ok(PasteOutcome::CopiedFallback(e.to_string()));
+    }
 
     // Restore off the critical path: the paste has already landed.
     if let Some(prev) = previous {
@@ -243,7 +270,7 @@ pub fn paste_into(target: HWND, text: &str, mode: PasteMode) -> Result<()> {
         });
     }
 
-    Ok(())
+    Ok(PasteOutcome::Pasted)
 }
 
 fn set_text_with_retry(clipboard: &mut arboard::Clipboard, text: &str) -> Result<()> {

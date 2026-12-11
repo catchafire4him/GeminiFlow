@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::engine::{AppState, Status};
 use crate::settings::Settings;
@@ -25,6 +25,18 @@ pub fn get_settings(state: State<'_, Arc<AppState>>) -> Settings {
 }
 
 #[tauri::command]
+pub fn get_startup_warning(state: State<'_, Arc<AppState>>) -> Option<String> {
+    state.startup_warning.lock().ok().and_then(|w| w.clone())
+}
+
+#[tauri::command]
+pub fn dismiss_startup_warning(state: State<'_, Arc<AppState>>) {
+    if let Ok(mut w) = state.startup_warning.lock() {
+        *w = None;
+    }
+}
+
+#[tauri::command]
 pub fn save_settings(
     app: tauri::AppHandle,
     settings: Settings,
@@ -37,6 +49,7 @@ pub fn save_settings(
     hotkey::set_binding(&settings.hotkey);
     hotkey::set_notes_binding(&settings.notes_hotkey);
     hotkey::set_call_binding(&settings.call_hotkey);
+    hotkey::request_reinstall();
     crate::logging::set_debug(settings.debug_logging);
     crate::sound::set_enabled(settings.sounds_enabled);
     crate::sound::set_volume(settings.sound_volume);
@@ -60,8 +73,17 @@ pub fn save_settings(
     }
 
     if let Ok(mut current) = state.settings.lock() {
-        *current = settings;
+        *current = settings.clone();
     }
+    if let Ok(mut w) = state.startup_warning.lock() {
+        *w = None;
+    }
+
+    // Apply prebuffer toggle/device/duration changes immediately so turning it
+    // off actually closes the microphone.
+    hotkey::request_sync_prebuffer();
+    crate::refresh_tray_mic(&app);
+    let _ = app.emit("settings://changed", &settings);
     Ok(())
 }
 
@@ -206,6 +228,7 @@ pub fn ui_hotkey(kind: String) -> CmdResult<()> {
     let event = match kind.as_str() {
         "press" => hotkey::Event::Press,
         "release" => hotkey::Event::Release,
+        "cancel" => hotkey::Event::Cancel,
         "notesToggle" => hotkey::Event::NotesToggle,
         "callToggle" => hotkey::Event::CallToggle,
         other => return Err(format!("unknown hotkey event {other}")),
@@ -498,9 +521,15 @@ pub fn set_mic_level(percent: i64, state: State<Arc<AppState>>) -> CmdResult<()>
 }
 
 #[tauri::command]
-pub fn set_mic_muted(muted: bool, state: State<Arc<AppState>>) -> CmdResult<()> {
+pub fn set_mic_muted(
+    app: tauri::AppHandle,
+    muted: bool,
+    state: State<Arc<AppState>>,
+) -> CmdResult<()> {
     let device = state.settings.lock().ok().and_then(|s| s.input_device.clone());
-    crate::mic::set_muted(device.as_deref(), muted).map_err(fail)
+    crate::mic::set_muted(device.as_deref(), muted).map_err(fail)?;
+    crate::refresh_tray_mic(&app);
+    Ok(())
 }
 
 #[tauri::command]

@@ -128,20 +128,25 @@ impl PreBuffer {
         let (snap_tx, snap_rx) = channel::<Vec<f32>>();
 
         std::thread::spawn(move || {
+            let mut next_arm: Option<(Option<String>, usize)> = None;
             loop {
-                // Idle until armed.
-                let (device, seconds) = match cmd_rx.recv() {
-                    Ok(PreCmd::Arm { device, seconds }) => (device, seconds),
-                    Ok(PreCmd::Snapshot) => {
-                        let _ = snap_tx.send(Vec::new());
-                        continue;
-                    }
-                    Ok(PreCmd::Disarm) => continue,
-                    Err(_) => return,
+                // Idle until armed (or immediately re-arm if settings changed).
+                let (device, seconds) = match next_arm.take() {
+                    Some(cfg) => cfg,
+                    None => match cmd_rx.recv() {
+                        Ok(PreCmd::Arm { device, seconds }) => (device, seconds),
+                        Ok(PreCmd::Snapshot) => {
+                            let _ = snap_tx.send(Vec::new());
+                            continue;
+                        }
+                        Ok(PreCmd::Disarm) => continue,
+                        Err(_) => return,
+                    },
                 };
 
-                if let Err(e) = run_prebuffer(&cmd_rx, &snap_tx, device, seconds) {
-                    crate::logln!("[prebuffer] stopped: {e}");
+                match run_prebuffer(&cmd_rx, &snap_tx, device, seconds) {
+                    Ok(rearm) => next_arm = rearm,
+                    Err(e) => crate::logln!("[prebuffer] stopped: {e}"),
                 }
             }
         });
@@ -176,7 +181,9 @@ fn run_prebuffer(
     snap_tx: &Sender<Vec<f32>>,
     device: Option<String>,
     seconds: usize,
-) -> Result<()> {
+) -> Result<Option<(Option<String>, usize)>> {
+    let current_device = device.clone();
+    let current_seconds = seconds;
     let device = open_device(device)?;
     let supported = device.default_input_config()?;
     let sample_rate = supported.sample_rate().0;
@@ -240,13 +247,22 @@ fn run_prebuffer(
                 );
                 let _ = snap_tx.send(resampled);
                 // The real recorder takes the microphone from here.
-                return Ok(());
+                return Ok(None);
             }
             Ok(PreCmd::Disarm) | Err(_) => {
                 crate::logln!("[prebuffer] disarmed");
-                return Ok(());
+                return Ok(None);
             }
-            Ok(PreCmd::Arm { .. }) => continue,
+            Ok(PreCmd::Arm {
+                device: new_device,
+                seconds: new_seconds,
+            }) => {
+                if new_device == current_device && new_seconds == current_seconds {
+                    continue;
+                }
+                crate::logln!("[prebuffer] re-arming with updated settings ({new_seconds}s)");
+                return Ok(Some((new_device, new_seconds)));
+            }
         }
     }
 }

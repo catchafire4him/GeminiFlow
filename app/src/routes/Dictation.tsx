@@ -6,6 +6,7 @@ export function DictationView() {
   const [terms, setTerms] = useState("");
   const [savedTerms, setSavedTerms] = useState("");
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     api.listDictations(100).then(setItems).catch(() => {});
@@ -33,23 +34,36 @@ export function DictationView() {
 
   async function saveVocabulary() {
     setSaving(true);
+    setError(null);
     try {
       await api.saveVocabulary(parsed);
       setSavedTerms(terms);
+    } catch (e) {
+      setError(`Could not save vocabulary: ${e}`);
     } finally {
       setSaving(false);
     }
   }
 
   async function remove(id: number) {
-    await api.deleteDictation(id);
-    setItems((prev) => prev.filter((d) => d.id !== id));
+    setError(null);
+    try {
+      await api.deleteDictation(id);
+      setItems((prev) => prev.filter((d) => d.id !== id));
+    } catch (e) {
+      setError(`Could not delete dictation: ${e}`);
+    }
   }
 
   return (
     <div className="grid">
       <div className="card">
         <h2>Custom vocabulary</h2>
+        {error && (
+          <div className="banner" data-tone="warn" role="alert">
+            {error}
+          </div>
+        )}
         <p className="hint">
           One term per line. These are sent with every transcription to bias
           recognition toward words the model would otherwise mangle — your
@@ -105,7 +119,11 @@ export function DictationView() {
                   <button
                     className="ghost"
                     style={{ padding: "2px 8px", fontSize: 12 }}
-                    onClick={() => navigator.clipboard.writeText(d.text)}
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(d.text)
+                        .catch((e) => setError(`Could not copy: ${e}`))
+                    }
                   >
                     Copy
                   </button>

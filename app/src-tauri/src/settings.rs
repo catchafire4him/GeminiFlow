@@ -212,11 +212,24 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn load(store: &Store) -> Settings {
-        store
-            .get_setting(KEY)
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+    /// Loads saved settings and returns a warning if the stored JSON was
+    /// corrupt and had to fall back to defaults.
+    pub fn load_checked(store: &Store) -> (Settings, Option<String>) {
+        match store.get_setting(KEY) {
+            None => (Settings::default(), None),
+            Some(raw) => match serde_json::from_str::<Settings>(&raw) {
+                Ok(s) => (s, None),
+                Err(e) => {
+                    crate::logln!(
+                        "[settings] WARNING corrupt settings JSON ({e}); falling back to defaults"
+                    );
+                    let warning = format!(
+                        "Saved settings could not be read ({e}) and were reset to defaults for this session. Review your preferences in Settings and save to replace the corrupt entry."
+                    );
+                    (Settings::default(), Some(warning))
+                }
+            },
+        }
     }
 
     pub fn save(&self, store: &Store) -> anyhow::Result<()> {
@@ -242,5 +255,28 @@ mod tests {
         let parsed: Settings = serde_json::from_str(legacy).expect("legacy settings should parse");
         assert_eq!(parsed.batch_model, "gemini-transcribe-1");
         assert_eq!(parsed.live_model, "gemini-transcribe-live-1");
+    }
+
+    #[test]
+    fn corrupt_settings_warns_instead_of_silent_reset() {
+        let store = Store::open_in_memory().expect("in-memory store");
+        // Missing key: fresh install, no warning.
+        let (fresh, warn) = Settings::load_checked(&store);
+        assert!(warn.is_none());
+        assert_eq!(fresh.hotkey, "RightCtrl");
+
+        // Corrupt JSON: returns defaults AND a non-empty warning.
+        store.set_setting(KEY, "{not valid json").unwrap();
+        let (fallback, warn) = Settings::load_checked(&store);
+        assert!(warn.is_some(), "corrupt settings must surface a warning");
+        assert_eq!(fallback.hotkey, "RightCtrl");
+
+        // Valid JSON: loads cleanly with no warning.
+        let mut custom = Settings::default();
+        custom.hotkey = "F24".to_string();
+        custom.save(&store).unwrap();
+        let (loaded, warn) = Settings::load_checked(&store);
+        assert!(warn.is_none());
+        assert_eq!(loaded.hotkey, "F24");
     }
 }

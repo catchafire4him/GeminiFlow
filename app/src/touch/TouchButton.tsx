@@ -185,7 +185,7 @@ export function TouchButton() {
 
   const recording = RECORDING.includes(state) || phase === "latched";
   const working = WORKING.includes(state);
-  const failed = state === "error";
+  const failed = state === "error" || state === "hookDead";
 
   const look = doomed
     ? "doomed"

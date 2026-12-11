@@ -74,12 +74,14 @@ body,
   background: #34d399;
 }
 
-.pill[data-state="error"] {
+.pill[data-state="error"],
+.pill[data-state="hookDead"] {
   background: rgba(69, 10, 10, 0.94);
   border-color: rgba(248, 113, 113, 0.45);
 }
 
-.pill[data-state="error"] .dot {
+.pill[data-state="error"] .dot,
+.pill[data-state="hookDead"] .dot {
   background: #f87171;
 }
 

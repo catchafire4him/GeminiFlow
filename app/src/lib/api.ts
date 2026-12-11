@@ -10,7 +10,8 @@ export type EngineState =
   | "error"
   | "noteRecording"
   | "noteProcessing"
-  | "callRecording";
+  | "callRecording"
+  | "hookDead";
 
 export interface ActionItem {
   id: number;
@@ -68,7 +69,7 @@ export interface OrphanInfo {
 export interface Settings {
   hotkey: string;
   inputDevice: string | null;
-  pasteMode: "shiftInsert" | "ctrlV";
+  pasteMode: "shiftInsert" | "ctrlV" | "typeUnicode";
   useLive: boolean;
   language: string;
   retentionDays: number;
@@ -137,6 +138,8 @@ export const api = {
   clearApiKey: () => invoke<void>("clear_api_key"),
 
   getState: () => invoke<StatusEvent>("get_state"),
+  getStartupWarning: () => invoke<string | null>("get_startup_warning"),
+  dismissStartupWarning: () => invoke<void>("dismiss_startup_warning"),
 
   dataStats: () => invoke<DataStats>("data_stats"),
   openDataFolder: () => invoke<void>("open_data_folder"),
@@ -238,4 +241,12 @@ export function onStatus(handler: (e: StatusEvent) => void): Promise<UnlistenFn>
 
 export function onDictation(handler: (d: Dictation) => void): Promise<UnlistenFn> {
   return listen<Dictation>("engine://dictation", (event) => handler(event.payload));
+}
+
+export function onSettingsChanged(
+  handler: (s: Settings) => void
+): Promise<UnlistenFn> {
+  return listen<Settings>("settings://changed", (event) =>
+    handler(event.payload)
+  );
 }

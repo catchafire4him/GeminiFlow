@@ -11,6 +11,7 @@ mod control;
 mod secrets;
 mod sound;
 mod settings;
+mod single_instance;
 mod startup;
 mod touch;
 mod store;
@@ -18,8 +19,8 @@ mod store;
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
 use engine::AppState;
@@ -28,11 +29,15 @@ use store::Store;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(_instance_guard) = single_instance::acquire() else {
+        return;
+    };
+
     logging::start_session();
 
     let store = Arc::new(Store::open().expect("could not open the GeminiFlow database"));
 
-    let settings = Settings::load(&store);
+    let (settings, startup_warning) = Settings::load_checked(&store);
     logging::set_debug(settings.debug_logging);
     sound::set_enabled(settings.sounds_enabled);
     sound::set_volume(settings.sound_volume);
@@ -88,12 +93,14 @@ pub fn run() {
         _ => {}
     }
 
-    let state = Arc::new(AppState::new(Arc::clone(&store), settings));
+    let state = Arc::new(AppState::new(Arc::clone(&store), settings, startup_warning));
 
     tauri::Builder::default()
         .manage(Arc::clone(&state))
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
+            commands::get_startup_warning,
+            commands::dismiss_startup_warning,
             commands::get_settings,
             commands::save_settings,
             commands::list_input_devices,
@@ -182,12 +189,28 @@ pub fn run() {
                 }
             }
 
+            let hook_app = app.handle().clone();
+            let hook_state = Arc::clone(&state);
             std::thread::spawn(move || {
-                if let Err(e) = hotkey::install_and_pump(tx) {
-                    // Goes to the log file, not just the console: a hook that
-                    // fails to install kills every shortcut in the app, and
-                    // the symptom is silence.
-                    crate::logln!("[hotkey] FAILED to install: {e:#}");
+                match hotkey::install_and_pump(tx) {
+                    Err(e) => {
+                        // Goes to the log file, not just the console: a hook that
+                        // fails to install kills every shortcut in the app, and
+                        // the symptom is silence.
+                        crate::logln!("[hotkey] FAILED to install: {e:#}");
+                        engine::mark_hook_dead(
+                            &hook_app,
+                            &hook_state,
+                            format!("Global keyboard hook failed to install ({e}) -- restart GeminiFlow"),
+                        );
+                    }
+                    Ok(()) => {
+                        engine::mark_hook_dead(
+                            &hook_app,
+                            &hook_state,
+                            "Global keyboard hook stopped -- restart GeminiFlow to restore shortcuts",
+                        );
+                    }
                 }
             });
 
@@ -205,23 +228,64 @@ pub fn run() {
         .expect("error while running GeminiFlow");
 }
 
+struct TrayHandles {
+    mute_mic: MenuItem<tauri::Wry>,
+    toggle_note: MenuItem<tauri::Wry>,
+    toggle_call: MenuItem<tauri::Wry>,
+}
+
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Open GeminiFlow", true, None::<&str>)?;
-    // The way back after dragging the button onto the dismiss target.
-    // Without this it could be put away and never retrieved except by
-    // hunting through Settings.
-    let touch = MenuItem::with_id(app, "touch", "Show touch button", true, None::<&str>)?;
+    let device = app
+        .try_state::<Arc<AppState>>()
+        .and_then(|s| s.settings.lock().ok().and_then(|cfg| cfg.input_device.clone()));
+    let initial_muted = mic::is_muted(device.as_deref()).unwrap_or(false);
+
+    let copy_last = MenuItem::with_id(app, "copy_last", "Copy last dictation", true, None::<&str>)?;
+    let mute_mic = MenuItem::with_id(
+        app,
+        "mute_mic",
+        if initial_muted { "Unmute mic" } else { "Mute mic" },
+        true,
+        None::<&str>,
+    )?;
+    let toggle_note = MenuItem::with_id(app, "toggle_note", "Start Note", true, None::<&str>)?;
+    let toggle_call = MenuItem::with_id(app, "toggle_call", "Start Call", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let show = MenuItem::with_id(app, "show", "Open", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &touch, &quit])?;
+
+    let menu = Menu::with_items(
+        app,
+        &[&copy_last, &mute_mic, &toggle_note, &toggle_call, &sep, &show, &quit],
+    )?;
+
+    app.manage(TrayHandles {
+        mute_mic,
+        toggle_note,
+        toggle_call,
+    });
 
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().unwrap().clone())
         .tooltip("GeminiFlow")
         .menu(&menu)
         .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "copy_last" => copy_last_dictation(app),
+            "mute_mic" => toggle_mic_mute(app),
+            "toggle_note" => hotkey::request_notes_toggle(),
+            "toggle_call" => hotkey::request_call_toggle(),
             "show" => show_main_window(app),
-            "touch" => reveal_touch_button(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -230,28 +294,74 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Brings the floating button back and remembers that it is wanted.
-fn reveal_touch_button(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    let Some(state) = app.try_state::<Arc<AppState>>() else { return };
-
-    let (size, saved) = match state.settings.lock() {
-        Ok(mut s) => {
-            s.touch_button = true;
-            let _ = s.save(&state.store);
-            (
-                s.touch_size,
-                if s.touch_placed { Some((s.touch_x, s.touch_y)) } else { None },
-            )
-        }
-        Err(_) => (88.0, None),
+/// Keeps the tray's Start/Stop Note & Call labels in sync with engine state.
+pub fn refresh_tray_state(app: &tauri::AppHandle, state: engine::State) {
+    let Some(handles) = app.try_state::<TrayHandles>() else { return };
+    let note_label = if state == engine::State::NoteRecording {
+        "Stop Note"
+    } else {
+        "Start Note"
     };
+    let call_label = if state == engine::State::CallRecording {
+        "Stop Call"
+    } else {
+        "Start Call"
+    };
+    let _ = handles.toggle_note.set_text(note_label);
+    let _ = handles.toggle_call.set_text(call_label);
+}
 
-    // Re-placed as well as shown. If it was dismissed off the edge of a
-    // screen that no longer exists, simply showing it again would put it
-    // somewhere unreachable.
-    touch::place(app, saved, size);
-    touch::show(app);
+/// Keeps the tray's Mute/Unmute mic label in sync with the Windows mic state.
+pub fn refresh_tray_mic(app: &tauri::AppHandle) {
+    let Some(handles) = app.try_state::<TrayHandles>() else { return };
+    let device = app
+        .try_state::<Arc<AppState>>()
+        .and_then(|s| s.settings.lock().ok().and_then(|cfg| cfg.input_device.clone()));
+    if let Ok(muted) = mic::is_muted(device.as_deref()) {
+        let _ = handles
+            .mute_mic
+            .set_text(if muted { "Unmute mic" } else { "Mute mic" });
+    }
+}
+
+fn copy_last_dictation(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<Arc<AppState>>() else { return };
+    let latest = state.store.list_dictations(1);
+    let Some(dictation) = latest.first() else {
+        engine::set_notice(app, &state, "No dictations to copy");
+        return;
+    };
+    match inject::copy_to_clipboard(&dictation.text) {
+        Ok(()) => engine::set_notice(app, &state, "Copied last dictation"),
+        Err(e) => {
+            crate::logln!("[tray] copy last dictation failed: {e}");
+            engine::set_notice(app, &state, format!("Could not copy: {e}"));
+        }
+    }
+}
+
+fn toggle_mic_mute(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<Arc<AppState>>() else { return };
+    let device = state.settings.lock().ok().and_then(|s| s.input_device.clone());
+    let next_muted = !mic::is_muted(device.as_deref()).unwrap_or(false);
+    match mic::set_muted(device.as_deref(), next_muted) {
+        Ok(()) => {
+            refresh_tray_mic(app);
+            engine::set_notice(
+                app,
+                &state,
+                if next_muted {
+                    "Microphone muted"
+                } else {
+                    "Microphone unmuted"
+                },
+            );
+        }
+        Err(e) => {
+            crate::logln!("[tray] toggle mic mute failed: {e}");
+            engine::set_notice(app, &state, format!("Mic mute failed: {e}"));
+        }
+    }
 }
 
 fn show_main_window(app: &tauri::AppHandle) {

@@ -49,12 +49,22 @@ function matchesNotesChord(e: KeyboardEvent, hotkey: string | undefined): boolea
  * forwarded to the same engine the hook feeds. Elsewhere the hook handles it
  * and this never fires.
  */
-export function useWindowHotkeys(settings: Settings | null) {
+export function useWindowHotkeys(
+  settings: Settings | null,
+  dictating: boolean = false
+) {
   useEffect(() => {
     const code = dictationCode(settings?.hotkey);
     let held = false;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Escape cancels an in-progress dictation without pasting anything.
+      if (e.code === "Escape" && !e.repeat && (held || dictating)) {
+        e.preventDefault();
+        held = false;
+        invoke("ui_hotkey", { kind: "cancel" }).catch(() => {});
+        return;
+      }
       // Notes is checked first to match the hook, so a colliding binding
       // behaves the same way in both places rather than diverging.
       if (matchesNotesChord(e, settings?.notesHotkey)) {
@@ -98,5 +108,5 @@ export function useWindowHotkeys(settings: Settings | null) {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [settings?.hotkey, settings?.notesHotkey, settings?.callHotkey]);
+  }, [settings?.hotkey, settings?.notesHotkey, settings?.callHotkey, dictating]);
 }
