@@ -96,8 +96,34 @@ body,
   min-width: 0;
 }
 
+.label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .label {
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.elapsed {
+  flex: none;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.notice {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #fde68a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

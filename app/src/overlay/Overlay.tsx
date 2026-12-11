@@ -10,9 +10,12 @@ export function Overlay() {
     state: "idle",
     detail: null,
     partial: null,
+    notice: null,
   });
   const [bars, setBars] = useState<number[]>(() => new Array(BAR_COUNT).fill(0));
+  const [elapsedSec, setElapsedSec] = useState(0);
   const levelRef = useRef(0);
+  const startedAtRef = useRef<number | null>(null);
 
   useEffect(() => {
     const unStatus = onStatus(setStatus);
@@ -28,6 +31,10 @@ export function Overlay() {
   const recording =
     status.state === "recording" ||
     status.state === "arming" ||
+    status.state === "noteRecording" ||
+    status.state === "callRecording";
+  const timing =
+    status.state === "recording" ||
     status.state === "noteRecording" ||
     status.state === "callRecording";
   const working =
@@ -50,12 +57,42 @@ export function Overlay() {
     return () => clearInterval(id);
   }, [recording]);
 
+  // Track elapsed recording time while actively capturing dictation, note, or call.
+  useEffect(() => {
+    if (!timing) {
+      startedAtRef.current = null;
+      setElapsedSec(0);
+      return;
+    }
+    if (startedAtRef.current === null) {
+      startedAtRef.current = Date.now();
+      setElapsedSec(0);
+    }
+    const id = setInterval(() => {
+      if (startedAtRef.current === null) return;
+      setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
+    }, 500);
+    return () => clearInterval(id);
+  }, [timing]);
+
   return (
     <div className="pill" data-state={status.state}>
       <span className="dot" />
 
       <div className="body">
-        <div className="label">{labelFor(status)}</div>
+        <div className="label-row">
+          <div className="label">{labelFor(status)}</div>
+          {timing && (
+            <span className="elapsed" aria-label="Elapsed recording time">
+              {formatElapsed(elapsedSec)}
+            </span>
+          )}
+        </div>
+        {status.notice && (
+          <div className="notice" role="status">
+            {status.notice}
+          </div>
+        )}
         {status.partial && (
           <div className="partial">{captionTail(status.partial)}</div>
         )}
@@ -75,6 +112,12 @@ export function Overlay() {
       {working && <div className="spinner" aria-hidden />}
     </div>
   );
+}
+
+function formatElapsed(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 /**

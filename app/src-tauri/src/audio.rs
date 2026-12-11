@@ -44,6 +44,19 @@ pub fn list_input_devices() -> Result<Vec<DeviceInfo>> {
     Ok(out)
 }
 
+/// Returns true if a named input device is currently present in WASAPI.
+pub fn input_device_available(name: &str) -> bool {
+    let host = cpal::default_host();
+    if let Ok(devices) = host.input_devices() {
+        for device in devices {
+            if device.name().map(|n| n == name).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 enum Cmd {
     Start {
         device: Option<String>,

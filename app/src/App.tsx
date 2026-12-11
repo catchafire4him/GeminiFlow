@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
-import { Home } from "./routes/Home";
 import { Notes } from "./routes/Notes";
 import { DictationView } from "./routes/Dictation";
-import { SettingsView } from "./routes/Settings";
-import { Diagnostics } from "./routes/Diagnostics";
+import { SettingsView, type SettingsTab } from "./routes/Settings";
 import {
   api,
   onSettingsChanged,
@@ -13,19 +11,19 @@ import {
 } from "./lib/api";
 import { useWindowHotkeys } from "./lib/useWindowHotkeys";
 
-type Tab = "home" | "notes" | "dictation" | "settings" | "diagnostics";
+type Tab = "dictation" | "notes" | "settings";
 
 const TABS: { id: Tab; label: string }[] = [
-  { id: "home", label: "Home" },
-  { id: "notes", label: "Notes" },
   { id: "dictation", label: "Dictation" },
+  { id: "notes", label: "Notes" },
   { id: "settings", label: "Settings" },
-  { id: "diagnostics", label: "Diagnostics" },
 ];
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("home");
+  const [tab, setTab] = useState<Tab>("dictation");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [startupWarning, setStartupWarning] = useState<string | null>(null);
   const [status, setStatus] = useState<StatusEvent>({
     state: "idle",
@@ -43,6 +41,7 @@ export function App() {
   useEffect(() => {
     api.getSettings().then(setSettings).catch(() => {});
     api.getState().then(setStatus).catch(() => {});
+    api.hasApiKey().then(setHasKey).catch(() => setHasKey(false));
     api.getStartupWarning().then(setStartupWarning).catch(() => {});
     const unlistenStatus = onStatus(setStatus);
     const unlistenSettings = onSettingsChanged((next) => {
@@ -54,6 +53,11 @@ export function App() {
       unlistenSettings.then((fn) => fn()).catch(() => {});
     };
   }, []);
+
+  function openSettings(subTab: SettingsTab = "general") {
+    setSettingsTab(subTab);
+    setTab("settings");
+  }
 
   return (
     <div className="shell">
@@ -80,6 +84,22 @@ export function App() {
           ))}
         </nav>
       </header>
+
+      {hasKey === false && tab !== "settings" && (
+        <div className="banner api-key-banner" data-tone="warn" role="alert">
+          <div>
+            <strong>No API key set.</strong> Add a Gemini API key in Settings to
+            enable dictation and notes.
+          </div>
+          <button
+            className="primary"
+            style={{ padding: "6px 12px", fontSize: 13 }}
+            onClick={() => openSettings("general")}
+          >
+            Add API key
+          </button>
+        </div>
+      )}
 
       {startupWarning && (
         <div className="error-bar" role="alert">
@@ -121,11 +141,20 @@ export function App() {
           </div>
         )}
 
-      {tab === "home" && <Home />}
+      {tab === "dictation" && (
+        <DictationView
+          settings={settings}
+          onOpenVocabulary={() => openSettings("vocabulary")}
+        />
+      )}
       {tab === "notes" && <Notes />}
-      {tab === "dictation" && <DictationView />}
-      {tab === "settings" && <SettingsView />}
-      {tab === "diagnostics" && <Diagnostics />}
+      {tab === "settings" && (
+        <SettingsView
+          activeTab={settingsTab}
+          onTabChange={setSettingsTab}
+          onApiKeyChange={setHasKey}
+        />
+      )}
     </div>
   );
 }

@@ -53,6 +53,8 @@ pub struct Status {
     pub state: State,
     pub detail: Option<String>,
     pub partial: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 impl Default for Status {
@@ -61,7 +63,17 @@ impl Default for Status {
             state: State::Idle,
             detail: None,
             partial: None,
+            notice: None,
         }
+    }
+}
+
+fn device_fallback_notice(preferred: Option<&str>) -> Option<String> {
+    let name = preferred.map(str::trim).filter(|s| !s.is_empty())?;
+    if audio::input_device_available(name) {
+        None
+    } else {
+        Some(format!("Mic \"{name}\" unavailable — using system default"))
     }
 }
 
@@ -166,6 +178,7 @@ fn set_state(app: &AppHandle, state: &AppState, s: State) {
             state: s,
             detail: None,
             partial: None,
+            notice: None,
         },
     );
 }
@@ -187,6 +200,7 @@ pub fn set_notice(app: &AppHandle, state: &AppState, message: impl Into<String>)
             state: State::Idle,
             detail: Some(message),
             partial: None,
+            notice: None,
         },
     );
 
@@ -215,6 +229,7 @@ pub fn mark_hook_dead(app: &AppHandle, state: &AppState, message: impl Into<Stri
             state: State::HookDead,
             detail: Some(message),
             partial: None,
+            notice: None,
         },
     );
 }
@@ -229,6 +244,7 @@ fn set_error(app: &AppHandle, state: &AppState, message: impl Into<String>) {
             state: State::Error,
             detail: Some(message),
             partial: None,
+            notice: None,
         },
     );
 
@@ -660,15 +676,21 @@ fn begin_note(
         })
     };
 
+    let fallback_notice = device_fallback_notice(settings.input_device.as_deref());
     crate::sound::play(crate::sound::Tone::Start);
     recorder.start(settings.input_device.clone(), Some(tap));
-    set_state(
+    publish(
         app,
         state,
-        if kind == "call" {
-            State::CallRecording
-        } else {
-            State::NoteRecording
+        Status {
+            state: if kind == "call" {
+                State::CallRecording
+            } else {
+                State::NoteRecording
+            },
+            detail: None,
+            partial: None,
+            notice: fallback_notice,
         },
     );
 
@@ -736,6 +758,7 @@ fn spawn_note_watchdog(
                             .into(),
                         ),
                         partial: None,
+                        notice: None,
                     },
                 );
                 crate::hotkey::request_notes_stop();
@@ -759,7 +782,12 @@ fn stop_note(
     publish_background(
         app,
         state,
-        Status { state: State::NoteProcessing, detail: None, partial: None },
+        Status {
+            state: State::NoteProcessing,
+            detail: None,
+            partial: None,
+            notice: None,
+        },
     );
 
     let recorded = recorder.stop()?;
@@ -1037,6 +1065,7 @@ fn begin(
 
     crate::logln!("[engine] target window: {}", inject::describe_window(target));
 
+    let fallback_notice = device_fallback_notice(settings.input_device.as_deref());
     let active = Arc::new(AtomicBool::new(true));
 
     // Partials are forwarded to the UI on a separate thread. Emitting inline
@@ -1049,6 +1078,7 @@ fn begin(
         let app = app.clone();
         let state = Arc::clone(state);
         let active = Arc::clone(&active);
+        let fallback_notice = fallback_notice.clone();
         std::thread::spawn(move || {
             for partial in partial_rx {
                 if !active.load(Ordering::SeqCst) {
@@ -1061,6 +1091,7 @@ fn begin(
                         state: State::Recording,
                         detail: None,
                         partial: Some(partial),
+                        notice: fallback_notice.clone(),
                     },
                 );
             }
@@ -1112,7 +1143,16 @@ fn begin(
 
     crate::sound::play(crate::sound::Tone::Start);
     recorder.start(settings.input_device.clone(), Some(tap));
-    set_state(app, state, State::Recording);
+    publish(
+        app,
+        state,
+        Status {
+            state: State::Recording,
+            detail: None,
+            partial: None,
+            notice: fallback_notice,
+        },
+    );
 
     Ok(Session {
         target: TargetWindow::new(target),
@@ -1310,6 +1350,11 @@ fn process_dictation(
                 state: State::Finalizing,
                 detail: Some(if live_attempted { "retrying…" } else { "transcribing…" }.into()),
                 partial: None,
+                notice: if live_attempted {
+                    Some("Live stream unavailable — retrying with batch".into())
+                } else {
+                    None
+                },
             },
         );
 

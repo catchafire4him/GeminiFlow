@@ -114,6 +114,7 @@ pub fn run() {
             commands::list_notes,
             commands::get_note,
             commands::set_action_done,
+            commands::list_open_action_items,
             commands::delete_note,
             commands::send_to_vscode,
             commands::ui_hotkey,

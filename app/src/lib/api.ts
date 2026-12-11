@@ -19,6 +19,16 @@ export interface ActionItem {
   done: boolean;
 }
 
+export interface OpenActionItem {
+  id: number;
+  noteId: number;
+  noteTitle: string;
+  noteKind: string;
+  noteCreatedAt: string;
+  text: string;
+  done: boolean;
+}
+
 export interface Note {
   id: number;
   title: string;
@@ -116,6 +126,8 @@ export interface StatusEvent {
   detail: string | null;
   /** Live partial transcript, when the engine is mid-utterance. */
   partial: string | null;
+  /** Optional non-fatal fallback notice (e.g. mic device or live->batch fallback). */
+  notice?: string | null;
 }
 
 export const api = {
@@ -172,6 +184,8 @@ export const api = {
   getNote: (id: number) => invoke<Note | null>("get_note", { id }),
   setActionDone: (id: number, done: boolean) =>
     invoke<void>("set_action_done", { id, done }),
+  listOpenActionItems: (limit: number) =>
+    invoke<OpenActionItem[]>("list_open_action_items", { limit }),
   deleteNote: (id: number) => invoke<void>("delete_note", { id }),
   retryNoteSummary: (id: number) =>
     invoke<Note | null>("retry_note_summary", { id }),
