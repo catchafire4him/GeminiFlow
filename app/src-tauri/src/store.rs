@@ -297,6 +297,36 @@ impl Store {
         Ok(())
     }
 
+    /// Appends any missing terms without removing existing ones, respecting
+    /// the API's 1,000-term cap.
+    pub fn merge_vocabulary(&self, terms: &[&str]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let existing: i64 = conn
+            .query_row("SELECT COUNT(*) FROM vocab_terms", [], |r| r.get(0))
+            .unwrap_or(0);
+        let remaining = (1000 - existing).max(0) as usize;
+        if remaining == 0 {
+            return Ok(());
+        }
+        let tx = conn.transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("INSERT OR IGNORE INTO vocab_terms (term) VALUES (?1)")?;
+            let mut added = 0usize;
+            for term in terms {
+                if added >= remaining {
+                    break;
+                }
+                let trimmed = term.trim();
+                if !trimmed.is_empty() && stmt.execute(params![trimmed])? > 0 {
+                    added += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn insert_dictation(
         &self,
         text: &str,

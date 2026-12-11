@@ -24,6 +24,16 @@ const NOTES_MODELS: { id: string; note?: string }[] = [
   { id: "gemini-2.5-flash" },
 ];
 
+const BATCH_MODELS: { id: string; note?: string }[] = [
+  { id: "gemini-transcribe-1", note: "default" },
+  { id: "gemini-3.5-transcribe", note: "legacy" },
+];
+
+const LIVE_MODELS: { id: string; note?: string }[] = [
+  { id: "gemini-transcribe-live-1", note: "default" },
+  { id: "gemini-3.5-transcribe-live", note: "legacy" },
+];
+
 export function SettingsView() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [devices, setDevices] = useState<InputDevice[]>([]);
@@ -276,6 +286,28 @@ export function SettingsView() {
       </div>
 
       <div className="field">
+        <label htmlFor="batch-model">Transcription model</label>
+        <select
+          id="batch-model"
+          value={settings.batchModel}
+          onChange={(e) => patch({ batchModel: e.target.value })}
+        >
+          {BATCH_MODELS.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.id}
+              {m.note ? ` — ${m.note}` : ""}
+            </option>
+          ))}
+          {!BATCH_MODELS.some((m) => m.id === settings.batchModel) && (
+            <option value={settings.batchModel}>{settings.batchModel}</option>
+          )}
+        </select>
+        <p className="hint" style={{ marginTop: 6, marginBottom: 0 }}>
+          Used for batch dictation, notes, and calls.
+        </p>
+      </div>
+
+      <div className="field">
         <label className="row" style={{ gap: 8 }}>
           <input
             type="checkbox"
@@ -293,6 +325,27 @@ export function SettingsView() {
           no live preview. Turn it off if you would rather have predictable
           speed than an unreliable fast path.
         </p>
+
+        {settings.useLive && (
+          <div style={{ marginTop: 12 }}>
+            <label htmlFor="live-model">Live streaming model</label>
+            <select
+              id="live-model"
+              value={settings.liveModel}
+              onChange={(e) => patch({ liveModel: e.target.value })}
+            >
+              {LIVE_MODELS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                  {m.note ? ` — ${m.note}` : ""}
+                </option>
+              ))}
+              {!LIVE_MODELS.some((m) => m.id === settings.liveModel) && (
+                <option value={settings.liveModel}>{settings.liveModel}</option>
+              )}
+            </select>
+          </div>
+        )}
       </div>
 
       <div className="field">
@@ -476,8 +529,8 @@ export function SettingsView() {
         <p className="hint" style={{ marginTop: 6, marginBottom: 0 }}>
           Recording someone else may require their consent depending on where
           you and they are. Turn this on when you have it, not by default. It
-          also reduces the maximum call length from 60 to 30 minutes, because
-          speaker labelling halves the audio the model will accept.
+          also reduces the maximum call length from 60 to 15 minutes, because
+          speaker labelling caps the audio the model will accept.
         </p>
       </div>
 

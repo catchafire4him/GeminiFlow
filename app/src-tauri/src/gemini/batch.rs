@@ -123,11 +123,9 @@ impl BatchClient {
         diarize: bool,
     ) -> Result<String> {
         // Diarization and word timestamps stay off: they buy nothing for
-        // single-speaker dictation and drop the audio ceiling from 60 to 30
-        // minutes. M3's speakerphone mode will turn them on deliberately.
-        // Speaker labels are only worth it when more than one voice is
-        // present: turning diarisation on drops the audio ceiling from 60 to
-        // 30 minutes.
+        // single-speaker dictation and drop the audio ceiling from 60 to 15
+        // minutes on gemini-transcribe-1. Speakerphone mode turns diarization
+        // on deliberately.
         // The object form of mode only accepts type "verbatim": smart
         // transcription cannot be combined with diarisation or word
         // timestamps. We were sending {"type":"smart","diarization_mode":..},

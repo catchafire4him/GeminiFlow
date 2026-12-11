@@ -77,6 +77,8 @@ export interface Settings {
   noteMaxMinutes: number;
   noteSilenceMinutes: number;
   notesModel: string;
+  batchModel: string;
+  liveModel: string;
   callHotkey: string;
   speakerphone: boolean;
   prebufferEnabled: boolean;
