@@ -42,6 +42,9 @@ pub enum State {
     /// look different -- confusing a call with a note while one is running is
     /// exactly the mistake worth designing out.
     CallRecording,
+    /// The global keyboard hook failed to install or exited. Shortcuts will
+    /// not work until the app restarts, so we must not show green "Ready".
+    HookDead,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,14 +69,20 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub settings: Mutex<Settings>,
     pub status: Mutex<Status>,
+    pub startup_warning: Mutex<Option<String>>,
 }
 
 impl AppState {
-    pub fn new(store: Arc<Store>, settings: Settings) -> AppState {
+    pub fn new(
+        store: Arc<Store>,
+        settings: Settings,
+        startup_warning: Option<String>,
+    ) -> AppState {
         AppState {
             store,
             settings: Mutex::new(settings),
             status: Mutex::new(Status::default()),
+            startup_warning: Mutex::new(startup_warning),
         }
     }
 }
@@ -94,11 +103,25 @@ fn publish(app: &AppHandle, state: &AppState, status: Status) {
         *current = status.clone();
     }
 
+    hotkey::set_dictation_active(matches!(
+        status.state,
+        State::Arming | State::Recording
+    ));
+    crate::refresh_tray_state(app, status.state);
+
     // The overlay is the only feedback during a 2-4.5s batch transcription, so
     // its visibility tracks state rather than being toggled by hand.
     match status.state {
+        State::Idle if status.detail.is_some() => {
+            overlay::show(app);
+            overlay::hide_after(app, Duration::from_secs(4));
+        }
         State::Idle => overlay::hide_after(app, Duration::from_millis(900)),
         State::Error => overlay::hide_after(app, Duration::from_secs(5)),
+        State::HookDead => {
+            overlay::show(app);
+            overlay::hide_after(app, Duration::from_secs(6));
+        }
         _ => overlay::show(app),
     }
 
@@ -152,6 +175,49 @@ fn set_state(app: &AppHandle, state: &AppState, s: State) {
 /// Matches how long the overlay lingers, so the pill and anything else
 /// watching agree about when the failure stopped being current.
 const ERROR_LINGER: Duration = Duration::from_secs(5);
+
+/// Publishes a non-error notice (such as "Copied - press Ctrl+V") that stays
+/// visible for a few seconds before returning to plain Ready.
+pub fn set_notice(app: &AppHandle, state: &AppState, message: impl Into<String>) {
+    let message = message.into();
+    publish(
+        app,
+        state,
+        Status {
+            state: State::Idle,
+            detail: Some(message),
+            partial: None,
+        },
+    );
+
+    let seq = STATUS_SEQ.load(Ordering::SeqCst);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        if STATUS_SEQ.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        if let Some(state) = APP_STATE.get() {
+            publish(&app, state, Status::default());
+        }
+    });
+}
+
+/// Marks the global keyboard hook as dead so the UI shows a visible not-ready
+/// state rather than a misleading green Ready indicator.
+pub fn mark_hook_dead(app: &AppHandle, state: &AppState, message: impl Into<String>) {
+    let message = message.into();
+    crate::logln!("[engine] hook dead: {message}");
+    publish(
+        app,
+        state,
+        Status {
+            state: State::HookDead,
+            detail: Some(message),
+            partial: None,
+        },
+    );
+}
 
 fn set_error(app: &AppHandle, state: &AppState, message: impl Into<String>) {
     let message = message.into();
@@ -394,6 +460,12 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, events: Receiver<hotkey::Even
                     }
                 }
 
+                hotkey::Event::SyncPrebuffer => {
+                    if notes_session.is_none() {
+                        arm_prebuffer_if_enabled(&state, &prebuffer);
+                    }
+                }
+
                 hotkey::Event::Cancel => {
                     let Some(started) = session.take() else {
                         continue;
@@ -403,7 +475,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, events: Receiver<hotkey::Even
                     // Stopped and dropped. The samples go nowhere: nothing
                     // is transcribed, nothing is pasted, nothing is stored.
                     let _ = recorder.stop();
-                    set_state(&app, &state, State::Idle);
+                    set_notice(&app, &state, "Cancelled");
                 }
 
                 hotkey::Event::Release => {
@@ -428,6 +500,11 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, events: Receiver<hotkey::Even
             }
         }
         crate::logln!("[engine] event channel closed -- the keyboard hook is gone");
+        mark_hook_dead(
+            &app,
+            &state,
+            "Keyboard hook disconnected -- restart GeminiFlow to restore shortcuts",
+        );
     });
 }
 
@@ -530,6 +607,13 @@ fn begin_note(
         return Err(anyhow!("no API key set -- add one in Settings"));
     };
     let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
+
+    if crate::mic::is_muted(settings.input_device.as_deref()).unwrap_or(false) {
+        crate::logln!("[engine] microphone is muted; refusing to start {} recording", kind);
+        return Err(anyhow!(
+            "Microphone is muted in Windows -- unmute it in the tray menu or Settings before recording"
+        ));
+    }
 
     let active = Arc::new(AtomicBool::new(true));
     let quiet_since: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
@@ -921,6 +1005,14 @@ fn begin(
         .lock()
         .map(|s| s.clone())
         .unwrap_or_default();
+
+    if crate::mic::is_muted(settings.input_device.as_deref()).unwrap_or(false) {
+        crate::logln!("[engine] microphone is muted; refusing to start dictation");
+        return Err(anyhow!(
+            "Microphone is muted in Windows -- unmute it in the tray menu or Settings before recording"
+        ));
+    }
+
     let vocabulary = state.store.vocabulary();
     let mut target = inject::foreground_window();
 
@@ -1112,7 +1204,7 @@ fn process_dictation(
 ) -> Result<()> {
     let DictationJob {
         mut session,
-        samples,
+        mut samples,
         released,
         peak,
     } = job;
@@ -1221,6 +1313,16 @@ fn process_dictation(
             },
         );
 
+        let level = audio::speech_level(&samples);
+        match audio::normalize(&mut samples) {
+            Some(gain) => crate::logln!(
+                "[engine] dictation speech level {level:.3}, applied {gain:.1}x gain"
+            ),
+            None => crate::logln!(
+                "[engine] dictation speech level {level:.3}, no gain needed"
+            ),
+        }
+
         let batch_started = Instant::now();
         let wav = audio::to_wav(&samples)?;
         let batch_model = if session.settings.batch_model.trim().is_empty() {
@@ -1301,12 +1403,9 @@ fn process_dictation(
         text.clone()
     };
 
-    let injected = inject::paste_into(session.target.hwnd(), &to_inject, paste_mode);
+    let paste_result = inject::paste_into(session.target.hwnd(), &to_inject, paste_mode);
     let latency_ms = released.elapsed().as_millis() as i64;
-
-    if let Err(e) = &injected {
-        set_error(app, state, e.to_string());
-    }
+    let injected_ok = matches!(paste_result, Ok(inject::PasteOutcome::Pasted));
 
     // Recorded either way: a failed insert still leaves the text recoverable
     // from history, which matters more than the insert succeeding.
@@ -1314,7 +1413,7 @@ fn process_dictation(
         &text,
         target_app.as_deref(),
         Some(latency_ms),
-        injected.is_ok(),
+        injected_ok,
         &crate::store::DictationDiagnostics {
             audio_seconds: seconds as f64,
             peak: peak as f64,
@@ -1326,8 +1425,17 @@ fn process_dictation(
     )?;
     let _ = app.emit(DICTATION_EVENT, &record);
 
-    if injected.is_ok() {
-        set_state(app, state, State::Idle);
+    match paste_result {
+        Ok(inject::PasteOutcome::Pasted) => {
+            set_state(app, state, State::Idle);
+        }
+        Ok(inject::PasteOutcome::CopiedFallback(reason)) => {
+            crate::logln!("[inject] fallback to clipboard: {reason}");
+            set_notice(app, state, "Copied - press Ctrl+V");
+        }
+        Err(e) => {
+            set_error(app, state, e.to_string());
+        }
     }
     Ok(())
 }

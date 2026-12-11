@@ -136,6 +136,17 @@ impl Store {
         Ok(store)
     }
 
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Store> {
+        let conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let store = Store {
+            conn: Mutex::new(conn),
+        };
+        store.migrate()?;
+        Ok(store)
+    }
+
     fn migrate(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch(

@@ -25,15 +25,6 @@ export function Overlay() {
     };
   }, []);
 
-  // Scroll the meter left on a timer rather than on each level event, so the
-  // animation stays smooth even when audio chunks arrive unevenly.
-  useEffect(() => {
-    const id = setInterval(() => {
-      setBars((prev) => [...prev.slice(1), levelRef.current]);
-    }, 60);
-    return () => clearInterval(id);
-  }, []);
-
   const recording =
     status.state === "recording" ||
     status.state === "arming" ||
@@ -43,6 +34,21 @@ export function Overlay() {
     status.state === "finalizing" ||
     status.state === "injecting" ||
     status.state === "noteProcessing";
+
+  // Scroll the meter left on a timer only while actively recording. Running
+  // the interval unconditionally kept burning CPU while the overlay was hidden.
+  useEffect(() => {
+    if (!recording) {
+      levelRef.current = 0;
+      setBars(new Array(BAR_COUNT).fill(0));
+      return;
+    }
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      setBars((prev) => [...prev.slice(1), levelRef.current]);
+    }, 60);
+    return () => clearInterval(id);
+  }, [recording]);
 
   return (
     <div className="pill" data-state={status.state}>
@@ -105,7 +111,9 @@ function labelFor(status: StatusEvent): string {
       return status.detail ?? "Recording note — press again to stop";
     case "noteProcessing":
       return status.detail ?? "Writing up your note…";
+    case "hookDead":
+      return status.detail ?? "Keyboard hook unavailable";
     case "idle":
-      return "Done";
+      return status.detail ?? "Done";
   }
 }

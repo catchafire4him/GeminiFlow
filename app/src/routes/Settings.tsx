@@ -41,6 +41,7 @@ export function SettingsView() {
   const [keyDraft, setKeyDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [stats, setStats] = useState<DataStats | null>(null);
   // Destructive actions take two clicks rather than a dialog: the webview's
   // native confirm() is not reliably available, and a second deliberate click
@@ -100,9 +101,16 @@ export function SettingsView() {
 
   async function patch(changes: Partial<Settings>) {
     if (!settings) return;
+    const previous = settings;
     const next = { ...settings, ...changes };
     setSettings(next);
-    await api.saveSettings(next);
+    setSaveError(null);
+    try {
+      await api.saveSettings(next);
+    } catch (e) {
+      setSettings(previous);
+      setSaveError(`Could not save settings: ${e}`);
+    }
   }
 
   async function saveKey() {
@@ -121,9 +129,13 @@ export function SettingsView() {
   }
 
   async function clearKey() {
-    await api.clearApiKey();
-    setHasKey(false);
-    setNote("Key removed.");
+    try {
+      await api.clearApiKey();
+      setHasKey(false);
+      setNote("Key removed.");
+    } catch (e) {
+      setSaveError(`Could not remove key: ${e}`);
+    }
   }
 
   if (!settings) return <div className="card">Loading…</div>;
@@ -131,6 +143,12 @@ export function SettingsView() {
   return (
     <div className="card">
       <h1>Settings</h1>
+
+      {saveError && (
+        <div className="banner" data-tone="warn" role="alert">
+          {saveError}
+        </div>
+      )}
 
       {note && <div className="banner">{note}</div>}
 
@@ -220,8 +238,18 @@ export function SettingsView() {
               disabled={mic.muted}
               style={{ flex: 1, width: "auto" }}
               onChange={(e) => setMic({ ...mic, volume: Number(e.target.value) })}
-              onMouseUp={() => api.setMicLevel(mic.volume).then(refreshMic)}
-              onKeyUp={() => api.setMicLevel(mic.volume).then(refreshMic)}
+              onMouseUp={() =>
+                api
+                  .setMicLevel(mic.volume)
+                  .then(refreshMic)
+                  .catch((e) => setMicError(String(e)))
+              }
+              onKeyUp={() =>
+                api
+                  .setMicLevel(mic.volume)
+                  .then(refreshMic)
+                  .catch((e) => setMicError(String(e)))
+              }
             />
             <span className="muted" style={{ minWidth: "4ch" }}>
               {mic.volume}%
@@ -239,7 +267,12 @@ export function SettingsView() {
               <button
                 className="ghost"
                 style={{ marginLeft: 12, padding: "4px 10px" }}
-                onClick={() => api.setMicMuted(false).then(refreshMic)}
+                onClick={() =>
+                  api
+                    .setMicMuted(false)
+                    .then(refreshMic)
+                    .catch((e) => setMicError(String(e)))
+                }
               >
                 Unmute
               </button>
@@ -638,7 +671,12 @@ export function SettingsView() {
       )}
 
       <div className="row" style={{ flexWrap: "wrap", marginBottom: 18 }}>
-        <button className="ghost" onClick={() => api.openDataFolder()}>
+        <button
+          className="ghost"
+          onClick={() =>
+            api.openDataFolder().catch((e) => setSaveError(String(e)))
+          }
+        >
           Open folder
         </button>
 
@@ -754,8 +792,8 @@ export function SettingsView() {
           exactly like the shortcut key, or tap it once to start and again to
           stop — holding a finger against glass for a long dictation is no
           fun. Drag it anywhere; drag it onto the circle near the bottom of the
-          screen to put it away. You can always bring it back from the tray
-          icon.
+          screen to put it away. You can always turn it back on here in
+          Settings.
         </p>
 
         {settings.touchButton && (

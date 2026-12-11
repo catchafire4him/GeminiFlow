@@ -301,6 +301,11 @@ button:disabled {
   background: var(--ok);
 }
 
+.status[data-state="error"] .pip,
+.status[data-state="hookDead"] .pip {
+  background: var(--danger);
+}
+
 @keyframes pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.25; }

@@ -4,7 +4,13 @@ import { Notes } from "./routes/Notes";
 import { DictationView } from "./routes/Dictation";
 import { SettingsView } from "./routes/Settings";
 import { Diagnostics } from "./routes/Diagnostics";
-import { api, onStatus, type Settings, type StatusEvent } from "./lib/api";
+import {
+  api,
+  onSettingsChanged,
+  onStatus,
+  type Settings,
+  type StatusEvent,
+} from "./lib/api";
 import { useWindowHotkeys } from "./lib/useWindowHotkeys";
 
 type Tab = "home" | "notes" | "dictation" | "settings" | "diagnostics";
@@ -20,22 +26,32 @@ const TABS: { id: Tab; label: string }[] = [
 export function App() {
   const [tab, setTab] = useState<Tab>("home");
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [startupWarning, setStartupWarning] = useState<string | null>(null);
   const [status, setStatus] = useState<StatusEvent>({
     state: "idle",
     detail: null,
     partial: null,
   });
 
+  const dictating =
+    status.state === "arming" || status.state === "recording";
+
   // The global hook is not called while this window has focus, so the UI
   // forwards the same keys to the engine.
-  useWindowHotkeys(settings);
+  useWindowHotkeys(settings, dictating);
 
   useEffect(() => {
     api.getSettings().then(setSettings).catch(() => {});
     api.getState().then(setStatus).catch(() => {});
-    const unlisten = onStatus(setStatus);
+    api.getStartupWarning().then(setStartupWarning).catch(() => {});
+    const unlistenStatus = onStatus(setStatus);
+    const unlistenSettings = onSettingsChanged((next) => {
+      setSettings(next);
+      setStartupWarning(null);
+    });
     return () => {
-      unlisten.then((fn) => fn()).catch(() => {});
+      unlistenStatus.then((fn) => fn()).catch(() => {});
+      unlistenSettings.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
@@ -65,23 +81,45 @@ export function App() {
         </nav>
       </header>
 
-      {status.state === "error" && status.detail && (
+      {startupWarning && (
         <div className="error-bar" role="alert">
           <span className="error-mark" aria-hidden>
             !
           </span>
-          <span>{status.detail}</span>
+          <span>{startupWarning}</span>
           <button
             className="error-dismiss"
             aria-label="Dismiss"
-            onClick={() =>
-              setStatus({ state: "idle", detail: null, partial: null })
-            }
+            onClick={() => {
+              setStartupWarning(null);
+              api.dismissStartupWarning().catch(() => {});
+            }}
           >
             ×
           </button>
         </div>
       )}
+
+      {(status.state === "error" || status.state === "hookDead") &&
+        status.detail && (
+          <div className="error-bar" role="alert">
+            <span className="error-mark" aria-hidden>
+              !
+            </span>
+            <span>{status.detail}</span>
+            {status.state === "error" && (
+              <button
+                className="error-dismiss"
+                aria-label="Dismiss"
+                onClick={() =>
+                  setStatus({ state: "idle", detail: null, partial: null })
+                }
+              >
+                ×
+              </button>
+            )}
+          </div>
+        )}
 
       {tab === "home" && <Home />}
       {tab === "notes" && <Notes />}
@@ -93,8 +131,9 @@ export function App() {
 }
 
 function labelFor(status: StatusEvent): string {
-  // Errors are shown in full in the bar below, not squeezed into the pill.
+  // Errors and hook-dead details are shown in full in the bar below, not squeezed into the pill.
   if (status.state === "error") return "Error";
+  if (status.state === "hookDead") return "Not ready";
   if (status.detail) return status.detail;
   switch (status.state) {
     case "idle":
